@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="识物实验室：上传一张照片，在浏览器里体验真实的目标检测，从 8400 个候选框到 NMS 去重，看懂目标检测的每一步。"
+    />
+    <meta name="theme-color" content="#F3EEE2" />
+    <title data-i18n="meta.title">识物实验室 · 从候选框到检测结果，看懂目标检测</title>
+    <script>
+      document.documentElement.classList.add('js');
+    </script>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="preload" href="fonts/smiley/SmileySans-Oblique.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="fonts/fonts.css" />
+    <link rel="stylesheet" href="fonts/noto-sans-sc/noto-sans-sc.css" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#demo" data-i18n="nav.skip">跳到检测演示</a>
+
+    <!-- ───────────── 顶部导航 ───────────── -->
+    <header class="site-header" id="siteHeader">
+      <div class="container header-inner">
+        <a class="brand" href="#top" aria-label="识物实验室 首页" data-i18n-attr="aria-label:nav.brandAria">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" fill="none">
+              <rect x="3" y="3" width="34" height="34" rx="10" fill="#13211F" />
+              <path
+                d="M11 15V12a1 1 0 0 1 1-1h3M29 15V12a1 1 0 0 0-1-1h-3M11 25v3a1 1 0 0 0 1 1h3M29 25v3a1 1 0 0 1-1 1h-3"
+                stroke="#FFF9EF"
+                stroke-width="2.2"
+                stroke-linecap="round"
+              />
+              <rect x="15.5" y="15.5" width="9" height="9" rx="2.4" fill="#FF5B2E" />
+              <circle cx="20" cy="20" r="1.6" fill="#FFF9EF" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong data-i18n="brand.name">识物实验室</strong>
+            <small>OBJ-DET-LAB</small>
+          </span>
+        </a>
+
+        <nav class="main-nav" aria-label="页面导航" data-i18n-attr="aria-label:nav.aria">
+          <a class="nav-link" href="#demo" data-nav="demo" data-i18n="nav.demo">检测演示</a>
+          <a class="nav-link" href="#concepts" data-nav="concepts" data-i18n="nav.concepts">核心概念</a>
+          <a class="nav-link" href="#grid" data-nav="grid" data-i18n="nav.grid">网格与尺度</a>
+          <a class="nav-link" href="#nms" data-nav="nms" data-i18n="nav.nms">NMS 实验室</a>
+          <a class="nav-link" href="#quiz" data-nav="quiz" data-i18n="nav.quiz">小测</a>
+        </nav>
+
+        <div class="header-actions">
+          <div class="lang-switch" id="langSwitch" role="group" data-i18n-attr="aria-label:nav.langAria">
+            <button type="button" class="lang-btn is-active" data-lang="zh" aria-pressed="true">中</button>
+            <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+          </div>
+          <span class="model-pill" id="navModelPill" data-state="loading" title="模型完全在你的浏览器中运行" data-i18n-attr="title:nav.modelTitle">
+            <i aria-hidden="true"></i>
+            <span id="navModelText">模型加载中…</span>
+          </span>
+          <a href="#demo" class="btn btn-ink btn-sm"
+            ><span data-i18n="nav.start">开始检测</span>
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3.5 8h9M8.5 4l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- ───────────── 首屏 ───────────── -->
+      <section class="hero" aria-labelledby="heroTitle">
+        <div class="hero-backdrop" aria-hidden="true"></div>
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow reveal"><i class="eyebrow-dot"></i> <span data-i18n="hero.eyebrow">零基础 · 交互式 AI 视觉课</span></p>
+            <h1 class="hero-title reveal" id="heroTitle" data-i18n-html="hero.titleHtml">
+              一张图里，<br />
+              <span class="hl">藏着</span>什么<span class="qmark">？</span>
+            </h1>
+            <p class="hero-lead reveal" data-i18n-html="hero.leadHtml">
+              上传一张照片，看目标检测模型在浏览器里<strong>框出每一个物体</strong>、说出它是什么、有多大把握。从 <strong>8400 个候选框</strong>到几张干净的检测结果，每一步都摆在眼前。
+            </p>
+            <div class="hero-cta reveal">
+              <button class="btn btn-primary btn-lg" id="heroUploadBtn" type="button">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M10 13.5V4.5M6.2 7.8 10 4l3.8 3.8M4 13.2v1.6A1.2 1.2 0 0 0 5.2 16h9.6a1.2 1.2 0 0 0 1.2-1.2v-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span data-i18n="hero.upload">上传一张图片</span>
+              </button>
+              <a class="btn btn-ghost btn-lg" href="#concepts"
+                ><span data-i18n="hero.concepts">先看看原理</span>
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 3v9M4 8.5l4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </a>
+            </div>
+            <ul class="hero-facts reveal">
+              <li>
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.2 8.4 3 3 6.6-7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                <span data-i18n="hero.fact1">模型在你的浏览器里运行</span>
+              </li>
+              <li>
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.2 8.4 3 3 6.6-7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                <span data-i18n="hero.fact2">图片不会上传</span>
+              </li>
+              <li>
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.2 8.4 3 3 6.6-7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                <span data-i18n="hero.fact3">无需注册</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="hero-visual reveal" aria-hidden="true">
+            <div class="hv-sun"></div>
+            <div class="hv-dots"></div>
+            <div class="photo-card">
+              <div class="photo-frame">
+                <img src="samples/street.jpg" alt="" width="478" height="640" />
+                <span class="hero-box hb-person"><b data-i18n="hero.boxPerson">人 90%</b></span>
+                <span class="hero-box hb-umbrella"><b data-i18n="hero.boxUmbrella">雨伞 73%</b></span>
+                <span class="hero-box hb-truck"><b data-i18n="hero.boxTruck">卡车 29%</b></span>
+                <span class="corner c-tl"></span><span class="corner c-tr"></span>
+                <span class="corner c-bl"></span><span class="corner c-br"></span>
+                <span class="scan-beam"></span>
+                <span class="frame-tag">LIVE · 640 × 640</span>
+              </div>
+              <div class="photo-caption">
+                <span data-i18n="hero.inputLabel">输入图像</span>
+                <span data-i18n="hero.channels">3 通道 · RGB</span>
+              </div>
+            </div>
+
+            <div class="float-card det-card">
+              <span class="fc-label" data-i18n="hero.detLabel">DETECTED · 检测结果</span>
+              <div class="fc-main" data-i18n-html="hero.detMainHtml"><strong>3</strong><span>个物体</span></div>
+              <div class="fc-rows">
+                <span><i style="background: #ff5b2e"></i><b data-i18n="hero.detRow1">人</b><em>90%</em></span>
+                <span><i style="background: #0c8f7b"></i><b data-i18n="hero.detRow2">雨伞</b><em>73%</em></span>
+                <span><i style="background: #2e63e7"></i><b data-i18n="hero.detRow3">卡车</b><em>29%</em></span>
+              </div>
+              <div class="fc-foot"><span data-i18n="hero.detFoot">置信度阈值 0.25</span><span>NMS · IoU 0.45</span></div>
+            </div>
+
+            <div class="float-chip chip-tensor">
+              <span><small data-i18n="hero.tensorLabel">输入张量</small><b>640 × 640 × 3</b></span>
+            </div>
+
+            <div class="float-chip chip-flow">
+              <span data-i18n="hero.flow1">8400 候选框</span><i>→</i><span data-i18n="hero.flow2">阈值</span><i>→</i><span data-i18n="hero.flow3">NMS</span>
+            </div>
+
+            <div class="hv-badge">
+              <svg viewBox="0 0 100 100" class="hv-badge-ring">
+                <defs>
+                  <path id="circlePath" d="M 50,50 m -36,0 a 36,36 0 1,1 72,0 a 36,36 0 1,1 -72,0" />
+                </defs>
+                <text>
+                  <textPath href="#circlePath" startOffset="0%">LOCATE · CLASSIFY · FILTER · DEDUPE · LOCATE · CLASSIFY · FILTER · DEDUPE · </textPath>
+                </text>
+              </svg>
+              <span class="hv-badge-core">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M4 9V6a2 2 0 0 1 2-2h3M20 9V6a2 2 0 0 0-2-2h-3M4 15v3a2 2 0 0 0 2 2h3M20 15v3a2 2 0 0 1-2 2h-3" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                  <rect x="9" y="9" width="6" height="6" rx="1.6" fill="currentColor" />
+                </svg>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="container">
+          <div class="stat-strip reveal">
+            <div class="stat-item">
+              <span class="stat-num">80</span>
+              <span class="stat-label" data-i18n-html="hero.stat1Html"><b>个类别</b>COCO 80 类</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-num">8400</span>
+              <span class="stat-label" data-i18n-html="hero.stat2Html"><b>个候选框</b>80×80 + 40×40 + 20×20</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-num">3.2<small>M</small></span>
+              <span class="stat-label" data-i18n-html="hero.stat3Html"><b>个参数</b>YOLOv8n 轻量网络</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-num">0</span>
+              <span class="stat-label" data-i18n-html="hero.stat4Html"><b>张图片上传</b>全部在浏览器本地计算</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────── 01 检测演示 ───────────── -->
+      <section class="section" id="demo" aria-labelledby="demoTitle">
+        <div class="container">
+          <header class="section-head reveal">
+            <div class="section-kicker"><span class="num">01</span><span class="line"></span><span data-i18n="demo.kicker">动手试一试 · LIVE DEMO</span></div>
+            <h2 id="demoTitle" data-i18n-html="demo.titleHtml">框出物体，<br class="br-wide" />它有多大把握？</h2>
+            <p class="section-lead" data-i18n-html="demo.leadHtml">
+              选一张示例图，或上传你电脑里的照片。下面是一次<strong>真实的目标检测</strong>：模型在浏览器本地运行，每个框都来自真实的推理计算，不是预设答案。
+            </p>
+          </header>
+
+          <div class="console reveal" id="console">
+            <!-- 控制台顶栏 -->
+            <div class="console-top">
+              <div class="console-traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+              <div class="console-title"><span data-i18n="demo.consoleTitle">detection_console</span> <span data-i18n="demo.consoleSub">— 实时推理</span></div>
+              <div class="console-status" id="modelBadge" data-state="loading">
+                <i aria-hidden="true"></i>
+                <span id="modelStatusText">正在加载模型…</span>
+              </div>
+            </div>
+
+            <div class="console-grid">
+              <!-- 输入区 -->
+              <div class="input-pane">
+                <div class="pane-label"><span><b>01</b> <span data-i18n="demo.inputPane">/ 输入</span></span><span id="inputMeta">正在载入示例图</span></div>
+
+                <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="点击或拖拽图片到此处上传" data-i18n-attr="aria-label:demo.dropAria">
+                  <div class="stage-wrap" id="stageWrap">
+                    <canvas id="stageCanvas" class="stage-canvas" width="640" height="420" data-i18n-attr="aria-label:demo.stageAria" aria-label="带检测框的图片画布"></canvas>
+                  </div>
+                  <div class="drop-placeholder" id="dropPlaceholder" hidden>
+                    <span class="drop-icon" aria-hidden="true">
+                      <svg viewBox="0 0 40 40" fill="none"><rect x="5" y="7" width="30" height="26" rx="7" stroke="currentColor" stroke-width="2" /><circle cx="14.5" cy="16" r="2.6" fill="currentColor" /><path d="m8.5 29 8.5-8 5.5 5 4-3.5 5.5 5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </span>
+                    <strong data-i18n="demo.dropTitle">把图片拖到这里</strong>
+                    <span data-i18n="demo.dropSub">或点击选择文件 · JPG / PNG / WebP</span>
+                  </div>
+                  <span class="corner c-tl"></span><span class="corner c-tr"></span>
+                  <span class="corner c-bl"></span><span class="corner c-br"></span>
+                  <span class="scan-beam" id="scanBeam"></span>
+                  <span class="stage-tag" id="stageTag">示例 · 雨天街头</span>
+                </div>
+
+                <div class="stage-under">
+                  <div class="letterbox-card">
+                    <div class="seen-head"><span data-i18n="demo.seenLabel">模型实际看到的</span><span class="mono">640 × 640</span></div>
+                    <div class="letterbox-wrap"><canvas id="letterboxCanvas" width="640" height="640" aria-hidden="true"></canvas></div>
+                    <p class="letterbox-note" data-i18n="demo.seenNote">等比缩放 + 灰色补边 → 640×640</p>
+                  </div>
+                  <div class="input-actions">
+                    <button class="btn btn-orange" id="uploadBtn" type="button">
+                      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 13.5V4.5M6.2 7.8 10 4l3.8 3.8M4 13.2v1.6A1.2 1.2 0 0 0 5.2 16h9.6a1.2 1.2 0 0 0 1.2-1.2v-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      <span data-i18n="demo.uploadBtn">上传我的照片</span>
+                    </button>
+                    <p class="privacy-note">
+                      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3.2" y="7" width="9.6" height="6.6" rx="1.8" stroke="currentColor" stroke-width="1.4" /><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+                      <span data-i18n="demo.privacy">图片只在当前浏览器中处理，不会上传到任何服务器</span>
+                    </p>
+                    <p class="click-hint" data-i18n="demo.clickHint">提示：点画面上的框，或在右侧列表里点一行，可以看到它来自哪个网格。</p>
+                  </div>
+                </div>
+                <input type="file" id="fileInput" accept="image/*" hidden />
+
+                <div class="samples">
+                  <div class="samples-head"><span data-i18n="demo.samplesHead">没有合适的照片？点一张试试</span><span class="samples-tip" data-i18n="demo.samplesTip">8 张离线示例</span></div>
+                  <div class="sample-strip" id="sampleStrip" role="group" aria-label="示例图片" data-i18n-attr="aria-label:demo.samplesAria"></div>
+                </div>
+              </div>
+
+              <!-- 输出区 -->
+              <div class="result-pane" aria-live="polite">
+                <div class="pane-label"><span><b>02</b> <span data-i18n="demo.outputPane">/ 输出</span></span><span id="runMeta">—</span></div>
+
+                <!-- 加载态 -->
+                <div class="result-state state-loading" id="resultLoading">
+                  <div class="loading-orb" aria-hidden="true"><i></i><i></i><i></i></div>
+                  <strong data-i18n="demo.loadingTitle">正在加载 YOLOv8n 模型…</strong>
+                  <p data-i18n="demo.loadingSub">首次打开需要读取约 13 MB 的本地模型文件并编译运行环境，通常只需几秒。</p>
+                  <div class="skeleton-lines" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+                </div>
+
+                <!-- 结果态 -->
+                <div class="result-state state-live" id="resultLive" hidden>
+                  <div class="stat-row">
+                    <div class="stat-box"><span data-i18n="demo.statRaw">候选框</span><strong id="statRaw">8400</strong></div>
+                    <div class="stat-box"><span id="statFilterLabel" data-i18n="demo.statFilter">过阈值</span><strong id="statFiltered">0</strong></div>
+                    <div class="stat-box is-accent"><span id="statKeepLabel" data-i18n="demo.statKeep">NMS 后</span><strong id="statKept">0</strong></div>
+                  </div>
+
+                  <div class="controls">
+                    <div class="control-row">
+                      <label for="confSlider"><span data-i18n="demo.confLabel">置信度阈值</span><output id="confValue">0.25</output></label>
+                      <input type="range" id="confSlider" min="0.05" max="0.95" step="0.01" value="0.25" />
+                      <p class="control-hint" data-i18n="demo.confHint">低于这个分数的候选框直接丢弃；阈值越低，留下的框越多。</p>
+                    </div>
+                    <div class="control-row" id="iouRow">
+                      <label for="iouSlider"><span data-i18n="demo.iouLabel">IoU 阈值</span><output id="iouValue">0.45</output></label>
+                      <input type="range" id="iouSlider" min="0.1" max="0.9" step="0.01" value="0.45" />
+                      <p class="control-hint" data-i18n="demo.iouHint">两个同类框的重叠度超过它，只保留分数高的那个。</p>
+                    </div>
+                    <label class="switch-row" for="nmsToggle">
+                      <input type="checkbox" id="nmsToggle" checked />
+                      <span class="switch-ui" aria-hidden="true"></span>
+                      <span class="switch-text" data-i18n="demo.nmsLabel">NMS 去重</span>
+                      <small data-i18n="demo.nmsHint">关掉它，看看同一物体会被框多少次</small>
+                    </label>
+                  </div>
+
+                  <div class="det-head"><span data-i18n="demo.detHead">检测结果</span><span id="detCountMeta" class="mono">0 个</span></div>
+                  <ol class="det-list" id="detList"></ol>
+                  <p class="det-empty" id="detEmpty" hidden>这个阈值下没有检测到物体，试着把置信度阈值调低一点。</p>
+                  <div class="sel-info" id="selInfo" hidden></div>
+                </div>
+
+                <!-- 错误态 -->
+                <div class="result-state state-error" id="resultError" hidden>
+                  <span class="error-icon" aria-hidden="true">!</span>
+                  <strong data-i18n="demo.errTitle">这次没有检测成功</strong>
+                  <p id="errorText" data-i18n="demo.errText">请换一张图片再试，或刷新页面重新加载模型。</p>
+                  <button class="btn btn-orange btn-sm" id="retryBtn" type="button" data-i18n="demo.retry">再试一次</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 模型的“视力测试” -->
+            <div class="vision-test">
+              <div class="vt-copy">
+                <span class="mini-label" data-i18n="demo.vtLabel">趣味实验 · 模型的“视力测试”</span>
+                <h3 data-i18n="demo.vtTitle">换一种画质，模型还找得到吗？</h3>
+                <p id="modeDesc">模型看到的是原图。换成马赛克、黑白或模糊，再让它检测一次。</p>
+              </div>
+              <div class="vt-controls">
+                <div class="seg-control seg-dark" id="modeControl" role="group" aria-label="选择输入处理方式" data-i18n-attr="aria-label:demo.vtAria">
+                  <button type="button" class="seg-btn is-active" data-mode="normal" data-i18n="demo.modeNormal">原图</button>
+                  <button type="button" class="seg-btn" data-mode="pixel" data-i18n="demo.modePixel">马赛克 32×32</button>
+                  <button type="button" class="seg-btn" data-mode="gray" data-i18n="demo.modeGray">黑白</button>
+                  <button type="button" class="seg-btn" data-mode="blur" data-i18n="demo.modeBlur">模糊</button>
+                </div>
+                <p class="vt-hint" data-i18n="demo.vtHint">每次切换都会重新跑一遍模型，稍等片刻。</p>
+              </div>
+            </div>
+
+            <!-- 四步流程 -->
+            <div class="pipeline-strip">
+              <div class="pipeline-head"><span class="mini-label" data-i18n="demo.pipelineHead">刚才发生了什么？</span><span data-i18n="demo.pipelineSub">一次检测的四道工序</span></div>
+              <ol class="pipeline">
+                <li>
+                  <span class="pl-num">1</span>
+                  <div>
+                    <b data-i18n="demo.step1Title">缩放补边</b>
+                    <p data-i18n="demo.step1Text">把整张图等比缩到 640 像素以内，空出的地方补灰边，得到 640 × 640 × 3 的输入。</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="pl-num">2</span>
+                  <div>
+                    <b data-i18n="demo.step2Title">一次前向</b>
+                    <p data-i18n="demo.step2Text">YOLOv8n 把图分成 80×80、40×40、20×20 三种网格，共 8400 个格子。每个格子给出 1 个候选框和 80 个类别的分数。</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="pl-num">3</span>
+                  <div>
+                    <b data-i18n="demo.step3Title">扣扳机</b>
+                    <p data-i18n="demo.step3Text">每个候选框只看最高的类别分数。低于置信度阈值的直接丢掉，这一步之后通常只剩几十个候选。</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="pl-num">4</span>
+                  <div>
+                    <b data-i18n="demo.step4Title">NMS 去重</b>
+                    <p data-i18n="demo.step4Text">剩下的框里还有不少指向同一个物体。NMS 按分数从高到低，把与高分框 IoU 超过阈值的同类框抑制掉，剩下的就是最终结果。</p>
+                  </div>
+                </li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────── 02 核心概念 ───────────── -->
+      <section class="section section-alt" id="concepts" aria-labelledby="conceptsTitle">
+        <div class="container">
+          <header class="section-head reveal">
+            <div class="section-kicker"><span class="num">02</span><span class="line"></span><span data-i18n="concepts.kicker">核心概念 · CONCEPTS</span></div>
+            <h2 id="conceptsTitle" data-i18n-html="concepts.titleHtml">分类、检测、分割，<br class="br-wide" />到底在回答什么问题？</h2>
+            <p class="section-lead" data-i18n-html="concepts.leadHtml">
+              同样是“看图”，三种任务的输出完全不同。目标检测比分类多做了一件事：<strong>不止说“是什么”，还要说“在哪里”</strong>。
+            </p>
+          </header>
+
+          <div class="task-cards reveal">
+            <article class="task-card">
+              <div class="task-icon tk-cls" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none"><rect x="6" y="9" width="36" height="30" rx="8" stroke="currentColor" stroke-width="2.2" /><path d="M15 27c2.2-6 6-9 9-9s6.8 3 9 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /><circle cx="19" cy="18" r="2" fill="currentColor" /><circle cx="29" cy="18" r="2" fill="currentColor" /></svg>
+              </div>
+              <span class="task-tag" data-i18n="concepts.c1Tag">分类 · Classification</span>
+              <h3 data-i18n="concepts.c1Title">整张图，一个标签</h3>
+              <p data-i18n="concepts.c1Text">回答“这张图里有什么”。输出 1 个类别和它的概率，不关心东西在什么位置。</p>
+              <p class="task-eg"><b data-i18n="concepts.egLabel">例子</b><span data-i18n="concepts.c1Eg">“这是一只猫，92%”</span></p>
+              <span class="task-out" data-i18n="concepts.c1Out">输出：1 个标签</span>
+            </article>
+            <article class="task-card is-featured">
+              <div class="task-icon tk-det" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none"><rect x="6" y="9" width="36" height="30" rx="8" stroke="currentColor" stroke-width="2.2" /><rect x="12" y="15" width="13" height="13" rx="2.5" stroke="currentColor" stroke-width="2.2" /><rect x="24" y="22" width="16" height="12" rx="2.5" stroke="currentColor" stroke-width="2.2" /><circle cx="37" cy="13" r="2.4" fill="currentColor" /></svg>
+              </div>
+              <span class="task-tag" data-i18n="concepts.c2Tag">检测 · Detection</span>
+              <h3 data-i18n="concepts.c2Title">每个物体，一个框</h3>
+              <p data-i18n="concepts.c2Text">回答“这里有什么、在哪里、有多大把握”。输出一组边界框，每个框带类别和置信度。</p>
+              <p class="task-eg"><b data-i18n="concepts.egLabel">例子</b><span data-i18n="concepts.c2Eg">“左上方一只猫（91%），右下方一辆车（78%）”</span></p>
+              <span class="task-out" data-i18n="concepts.c2Out">输出：N 个框</span>
+            </article>
+            <article class="task-card">
+              <div class="task-icon tk-seg" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none"><rect x="6" y="9" width="36" height="30" rx="8" stroke="currentColor" stroke-width="2.2" /><path d="M14 30c1-6 4.5-10 8.5-10 3 0 4.5 2 6.5 5 1.6 2.4 3.2 3.6 6 4.2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="2.6 3.4" /><circle cx="21" cy="18" r="2.4" fill="currentColor" /></svg>
+              </div>
+              <span class="task-tag" data-i18n="concepts.c3Tag">分割 · Segmentation</span>
+              <h3 data-i18n="concepts.c3Title">每个像素，一个归属</h3>
+              <p data-i18n="concepts.c3Text">回答“每个像素属于哪个物体”。输出和图片一样大的掩码，连物体的轮廓都能描出来。</p>
+              <p class="task-eg"><b data-i18n="concepts.egLabel">例子</b><span data-i18n="concepts.c3Eg">“这只猫的轮廓内，每个像素都是猫”</span></p>
+              <span class="task-out" data-i18n="concepts.c3Out">输出：一张掩码</span>
+            </article>
+          </div>
+
+          <div class="formula reveal">
+            <p class="formula-title" data-i18n="concepts.formulaTitle">目标检测 = 三件事的合体</p>
+            <div class="formula-row">
+              <span class="f-chip f-loc"><b data-i18n="concepts.fLocB">定位</b><small data-i18n="concepts.fLocS">Localization · 框在哪</small></span>
+              <i>+</i>
+              <span class="f-chip f-cls"><b data-i18n="concepts.fClsB">识别</b><small data-i18n="concepts.fClsS">Classification · 是什么</small></span>
+              <i>+</i>
+              <span class="f-chip f-conf"><b data-i18n="concepts.fConfB">置信度</b><small data-i18n="concepts.fConfS">Confidence · 有多大把握</small></span>
+            </div>
+          </div>
+
+          <div class="fact-grid reveal">
+            <div class="fact-card">
+              <span class="fact-k">x1, y1, x2, y2</span>
+              <h4 data-i18n="concepts.factBoxLabel">边界框 bbox</h4>
+              <p data-i18n="concepts.factBoxText">用左上角和右下角的四个数字，圈出物体在画面里的位置。所有坐标最终都会换算回原图像素。</p>
+            </div>
+            <div class="fact-card">
+              <span class="fact-k">0 – 79</span>
+              <h4 data-i18n="concepts.factClsLabel">类别</h4>
+              <p data-i18n="concepts.factClsText">COCO 数据集里的 80 类之一：人、自行车、汽车、猫、狗、披萨、红绿灯……模型只会认识这 80 类。</p>
+            </div>
+            <div class="fact-card">
+              <span class="fact-k">0 – 1</span>
+              <h4 data-i18n="concepts.factConfLabel">置信度</h4>
+              <p data-i18n="concepts.factConfText">模型对这个框有多确定。它不是“正确概率”，而是模型自己打出的一个分数，所以需要阈值来筛。</p>
+            </div>
+            <div class="fact-card">
+              <span class="fact-k">× 8400</span>
+              <h4 data-i18n="concepts.factAnchorLabel">候选框 anchor</h4>
+              <p data-i18n="concepts.factAnchorText">检测的最小单位：每个格子一个候选框、80 个类别分数。一张图要算 8400 × 80 = 672,000 个分数。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────── 03 网格与尺度 ───────────── -->
+      <section class="section" id="grid" aria-labelledby="gridTitle">
+        <div class="container">
+          <header class="section-head reveal">
+            <div class="section-kicker"><span class="num">03</span><span class="line"></span><span data-i18n="grid.kicker">网格与尺度 · GRID &amp; SCALE</span></div>
+            <h2 id="gridTitle" data-i18n-html="grid.titleHtml">三双眼睛，<br class="br-wide" />一起盯住整张图</h2>
+            <p class="section-lead" data-i18n-html="grid.leadHtml">
+              YOLOv8n 不用滑动窗口，而是把 640×640 的输入同时切成三种粗细的网格，每个格子直接预测“以这里为中心有没有物体、是什么”。下面是当前示例图在<strong>模型眼里的样子</strong>。
+            </p>
+          </header>
+
+          <div class="grid-lab reveal">
+            <div class="grid-stage">
+              <div class="grid-canvas-wrap"><canvas id="gridCanvas" width="640" height="640" aria-label="带网格的示例图" data-i18n-attr="aria-label:grid.canvasAria"></canvas></div>
+              <div class="seg-control" id="gridTabs" role="group" aria-label="切换网格尺度" data-i18n-attr="aria-label:grid.tabsAria">
+                <button type="button" class="seg-btn is-active" data-scale="80" aria-pressed="true" data-i18n="grid.tab80">80×80 细网格</button>
+                <button type="button" class="seg-btn" data-scale="40" aria-pressed="false" data-i18n="grid.tab40">40×40 中网格</button>
+                <button type="button" class="seg-btn" data-scale="20" aria-pressed="false" data-i18n="grid.tab20">20×20 粗网格</button>
+              </div>
+              <p class="grid-info" id="gridInfo">把鼠标移到网格上，看看它落在第几行第几列</p>
+            </div>
+
+            <div class="grid-side">
+              <article class="scale-card">
+                <span class="scale-num">6400</span>
+                <div>
+                  <h4 data-i18n="grid.card1Tag">细网格 · 80 × 80</h4>
+                  <p data-i18n="grid.card1Text">每格步长 8 像素。负责小物体：远处的车、桌上的杯子、人群里的每一张脸。</p>
+                </div>
+              </article>
+              <article class="scale-card">
+                <span class="scale-num">1600</span>
+                <div>
+                  <h4 data-i18n="grid.card2Tag">中网格 · 40 × 40</h4>
+                  <p data-i18n="grid.card2Text">每格步长 16 像素。负责中等大小的物体：一只狗、一辆自行车、一把椅子。</p>
+                </div>
+              </article>
+              <article class="scale-card">
+                <span class="scale-num">400</span>
+                <div>
+                  <h4 data-i18n="grid.card3Tag">粗网格 · 20 × 20</h4>
+                  <p data-i18n="grid.card3Text">每格步长 32 像素。负责大物体：一栋楼、整张桌子、近处的人。</p>
+                </div>
+              </article>
+              <div class="grid-sum">
+                <p class="grid-sum-formula">8400 <small>=</small> 6400 <small>+</small> 1600 <small>+</small> 400</p>
+                <p data-i18n="grid.sumText">每个格子都会给出 1 个候选框和 80 个类别的分数，所以一次推理要处理 8400 × 80 = 672,000 个分数。</p>
+              </div>
+              <p class="grid-note" data-i18n="grid.noteText">为什么要三种尺度？小格子看得细但看不全，大格子看得全但看不清。与其二选一，不如三管齐下，再用 NMS 把重复的结果合并。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────── 04 NMS 实验室 ───────────── -->
+      <section class="section section-dark" id="nms" aria-labelledby="nmsTitle">
+        <div class="container">
+          <header class="section-head reveal">
+            <div class="section-kicker"><span class="num">04</span><span class="line"></span><span data-i18n="nms.kicker">去重实验室 · NMS LAB</span></div>
+            <h2 id="nmsTitle" data-i18n-html="nms.titleHtml">同一只狗，<br class="br-wide" />为什么被框了好几次？</h2>
+            <p class="section-lead" data-i18n-html="nms.leadHtml">
+              8400 个格子各自预测，高分框常常叠在一起。NMS（非极大值抑制）就是“只留最好那个”的规则。先用两个框弄懂 <strong>IoU</strong>，再亲手跑一遍 NMS。
+            </p>
+          </header>
+
+          <div class="lab-shared reveal">
+            <label for="labIouSlider"><span data-i18n="nms.thrLabel">IoU 阈值</span></label>
+            <input type="range" id="labIouSlider" min="0.1" max="0.9" step="0.01" value="0.45" />
+            <output id="labIouValue">0.45</output>
+            <p data-i18n="nms.thrHint">整节实验室共用这个阈值：决定“重叠到多少才算重复框”。</p>
+          </div>
+
+          <div class="lab-grid reveal">
+            <!-- IoU -->
+            <div class="lab-card">
+              <div class="lab-card-head">
+                <span class="lab-num">1</span>
+                <div>
+                  <h3 data-i18n="nms.iouHead">认识 IoU（交并比）</h3>
+                  <p data-i18n="nms.iouHint">拖动 A、B 两个框（按住框移动），看看交集、并集和 IoU 怎么变。</p>
+                </div>
+              </div>
+              <div class="lab-canvas-wrap"><canvas id="iouCanvas" width="440" height="300" aria-label="IoU 计算器画布" data-i18n-attr="aria-label:nms.iouAria"></canvas></div>
+              <div class="iou-readout">
+                <div class="readout-item"><span data-i18n="nms.interLabel">交集面积</span><strong id="iouInter">0</strong></div>
+                <div class="readout-item"><span data-i18n="nms.unionLabel">并集面积</span><strong id="iouUnion">0</strong></div>
+                <div class="readout-item is-accent"><span data-i18n="nms.iouLabel">IoU = 交集 ÷ 并集</span><strong id="iouResult">0.00</strong></div>
+              </div>
+              <p class="iou-verdict" id="iouVerdict" data-state="kept"></p>
+            </div>
+
+            <!-- NMS 演练 -->
+            <div class="lab-card">
+              <div class="lab-card-head">
+                <span class="lab-num">2</span>
+                <div>
+                  <h3 data-i18n="nms.drillHead">亲手跑一遍 NMS</h3>
+                  <p data-i18n="nms.drillHint">每次点击“下一步”：取当前分数最高的框保留，再把它会抑制掉的框划掉。</p>
+                </div>
+              </div>
+              <div class="lab-canvas-wrap"><canvas id="nmsCanvas" width="440" height="300" aria-label="NMS 演练画布" data-i18n-attr="aria-label:nms.canvasAria"></canvas></div>
+              <div class="nms-controls">
+                <button type="button" class="btn btn-orange" id="nmsNext" data-i18n="nms.nextBtn">下一步</button>
+                <button type="button" class="btn btn-ghost btn-dark btn-sm" id="nmsReset" data-i18n="nms.resetBtn">重来</button>
+                <span class="nms-step-label" id="nmsStepLabel">第 0 / 3 步</span>
+              </div>
+              <ol class="nms-log" id="nmsLog"></ol>
+              <p class="nms-summary" id="nmsSummary" hidden></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────── 05 小测 ───────────── -->
+      <section class="section section-alt" id="quiz" aria-labelledby="quizTitle">
+        <div class="container">
+          <header class="section-head reveal">
+            <div class="section-kicker"><span class="num">05</span><span class="line"></span><span data-i18n="quiz.kicker">小测 · QUIZ</span></div>
+            <h2 id="quizTitle" data-i18n-html="quiz.titleHtml">五个问题，<br class="br-wide" />检查一下你真的懂了吗？</h2>
+            <p class="section-lead" data-i18n-html="quiz.leadHtml">点选答案立刻给出解释，答完自动统计得分。答错也没关系——回到上面的实验室再玩一遍。</p>
+          </header>
+
+          <div class="quiz-bar reveal">
+            <div class="quiz-score">
+              <span><b id="quizAnswered">0</b> / 5 <small data-i18n="quiz.answered">已答</small></span>
+              <span><b id="quizCorrect">0</b> <small data-i18n="quiz.correct">答对</small></span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="quizReset" data-i18n="quiz.reset">重新作答</button>
+          </div>
+
+          <div class="quiz-grid" id="quizGrid"></div>
+
+          <div class="quiz-result" id="quizResult" hidden>
+            <span class="qr-score"><b id="quizResultScore">0</b><small>/ 5</small></span>
+            <div>
+              <strong id="quizResultTitle"></strong>
+              <p id="quizResultText"></p>
+            </div>
+            <button type="button" class="btn btn-orange btn-sm" id="quizAgainBtn" data-i18n="quiz.again">再测一次</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────── 术语表 ───────────── -->
+      <section class="section" id="glossary" aria-labelledby="glossaryTitle">
+        <div class="container">
+          <header class="section-head reveal">
+            <div class="section-kicker"><span class="num">06</span><span class="line"></span><span data-i18n="glossary.kicker">术语表 · GLOSSARY</span></div>
+            <h2 id="glossaryTitle" data-i18n-html="glossary.titleHtml">看懂这几个词，<br class="br-wide" />就看得懂检测论文和文档了</h2>
+            <p class="section-lead" data-i18n-html="glossary.leadHtml">点开任意一条，看它的大白话解释。</p>
+          </header>
+
+          <div class="glossary reveal">
+            <details class="term">
+              <summary><span>01</span><b data-i18n="glossary.t1">边界框 · Bounding Box</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b1">圈出物体的矩形框，通常用左上角 (x1, y1) 和右下角 (x2, y2) 表示。模型给出的坐标是在 640×640 输入上的，最后要按缩放比例换算回原图。</p>
+            </details>
+            <details class="term">
+              <summary><span>02</span><b data-i18n="glossary.t2">置信度 · Confidence</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b2">模型对“这里确实有这个类别的物体、框得也准”打出的分数，0 到 1 之间。置信度越高，越值得信任；但高置信度也可能出错。</p>
+            </details>
+            <details class="term">
+              <summary><span>03</span><b data-i18n="glossary.t3">候选框 · Anchor</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b3">网格里每个格子的预测单元。YOLOv8n 有 8400 个格子，每个格子输出 1 个候选框和 80 个类别分数，这就是“8400 个候选框”的由来。</p>
+            </details>
+            <details class="term">
+              <summary><span>04</span><b data-i18n="glossary.t4">网格与步长 · Grid &amp; Stride</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b4">把 640×640 的输入按固定间隔切格子，这个间隔叫步长（stride）。YOLOv8n 用步长 8、16、32 得到 80×80、40×40、20×20 三种网格。</p>
+            </details>
+            <details class="term">
+              <summary><span>05</span><b data-i18n="glossary.t5">IoU · 交并比</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b5">两个框重叠面积 ÷ 它们合起来的总面积，取值 0 到 1。越接近 1 越重合，越接近 0 越不相干。NMS 和评测指标（mAP）都离不开它。</p>
+            </details>
+            <details class="term">
+              <summary><span>06</span><b data-i18n="glossary.t6">NMS · 非极大值抑制</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b6">把候选框按分数从高到低排好，依次保留最高分的框，并把与它 IoU 超过阈值的同类框抑制掉。这样同一物体就只剩一个框。</p>
+            </details>
+            <details class="term">
+              <summary><span>07</span><b data-i18n="glossary.t7">Letterbox · 缩放补边</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b7">先等比缩放把整张图放进 640×640，再用灰色补齐空边。直接拉伸会把物体拉变形成另一副样子，补边可以避免这个问题。</p>
+            </details>
+            <details class="term">
+              <summary><span>08</span><b data-i18n="glossary.t8">感受野 · Receptive Field</b><i aria-hidden="true"></i></summary>
+              <p data-i18n="glossary.b8">输出里的一个格子，能“看到”原图多大范围。网络越深感受野越大：浅层只看得到边缘和色块，深层才能认出整个物体。</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" fill="none">
+              <rect x="3" y="3" width="34" height="34" rx="10" fill="#FFF9EF" fill-opacity="0.12" />
+              <path d="M11 15V12a1 1 0 0 1 1-1h3M29 15V12a1 1 0 0 0-1-1h-3M11 25v3a1 1 0 0 0 1 1h3M29 25v3a1 1 0 0 1-1 1h-3" stroke="#FFF9EF" stroke-width="2.2" stroke-linecap="round" />
+              <rect x="15.5" y="15.5" width="9" height="9" rx="2.4" fill="#FF5B2E" />
+            </svg>
+          </span>
+          <div>
+            <strong data-i18n="footer.brand">识物实验室 · OBJ-DET-LAB</strong>
+            <p data-i18n="footer.note">教学演示，不追求最高精度：检测偏了、漏了，也如实展示——这本身就是关于模型局限性的教材。</p>
+          </div>
+        </div>
+        <div class="footer-meta">
+          <p data-i18n="footer.model">模型：YOLOv8n（Ultralytics，AGPL-3.0）· ONNX Runtime Web 浏览器本地推理</p>
+          <p data-i18n="footer.credits">示例照片来自 COCO 验证集，仅作教学演示；字体：得意黑、思源黑体、Space Grotesk、Instrument Serif。</p>
+          <p><a href="https://github.com/yfeiwu/obj-det-lab" target="_blank" rel="noopener">GitHub · yfeiwu/obj-det-lab</a></p>
+        </div>
+      </div>
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
