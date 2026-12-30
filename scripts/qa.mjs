@@ -224,6 +224,56 @@ await page.screenshot({ path: `${OUT}/en.png` });
 await page.locator('#langSwitch .lang-btn[data-lang="zh"]').click();
 await page.waitForTimeout(300);
 
+/* ---------- 跨站联动（AI 视觉三站） ---------- */
+const bridge = await page.evaluate(() => ({
+  series: document.querySelectorAll('.lab-series-link').length,
+  current: document.querySelector('.lab-series-link.is-current')?.dataset.lab || '',
+  hidden: document.querySelector('#labNext')?.hidden,
+  links: [...document.querySelectorAll('#labNext a[data-lab-link]')].map((a) => ({ lab: a.dataset.labLink, href: a.href })),
+}));
+const segLink = bridge.links.find((l) => l.lab === 'seg');
+check(
+  '跨站联动：顶部系列条 + 结果区同图接力链接带 ?img= 与 from=det',
+  bridge.series === 3 &&
+    bridge.current === 'det' &&
+    bridge.links.length === 2 &&
+    !bridge.hidden &&
+    segLink?.href.startsWith('https://yfeiwu.github.io/seg-lab/?') &&
+    segLink.href.includes('img=') &&
+    segLink.href.includes('from=det'),
+  segLink?.href
+);
+const sharedImg = encodeURIComponent(new URL('samples/dog.jpg', BASE).href);
+await page.goto(`${BASE}?img=${sharedImg}&from=seg#demo`, { waitUntil: 'domcontentloaded' });
+await page.waitForFunction(
+  () => {
+    const live = document.querySelector('#resultLive');
+    const err = document.querySelector('#resultError');
+    return (live && !live.hidden) || (err && !err.hidden);
+  },
+  null,
+  { timeout: 90000 }
+);
+const arrived = await page.evaluate(() => ({
+  banner: !document.querySelector('#labArrive').hidden,
+  from: document.querySelector('#labArriveFrom')?.textContent?.trim() || '',
+  tag: document.querySelector('#stageTag')?.textContent || '',
+  meta: document.querySelector('#inputMeta')?.textContent || '',
+  items: document.querySelectorAll('#detList .det-item').length,
+}));
+check(
+  '跨站到达：带入图片并重新检测（横幅 + 标签 + 检测结果）',
+  arrived.banner && arrived.from === '像素实验室' && arrived.tag.includes('跨站') && arrived.meta.includes('跨站带入') && arrived.items > 0,
+  `${arrived.tag} · ${arrived.meta} · ${arrived.items} 个框`
+);
+await page.click('#labArriveReset');
+await page.waitForFunction(() => document.querySelector('#stageTag')?.textContent.includes('示例'), null, { timeout: 30000 });
+const bridgeReset = await page.evaluate(() => ({
+  banner: document.querySelector('#labArrive').hidden,
+  search: location.search,
+}));
+check('跨站到达：换回默认示例后横幅隐藏、地址清理', bridgeReset.banner && bridgeReset.search === '', `search="${bridgeReset.search}"`);
+
 /* ---------- 资源加载 ---------- */
 const onnx = netRequests.find((u) => u.endsWith('.onnx'));
 const wasm = netRequests.find((u) => u.endsWith('.wasm'));
