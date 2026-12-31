@@ -3,14 +3,13 @@ import { COCO_CLASSES, classColor } from './data/coco-classes.js';
 import { $, $$, clamp, formatPct, toast, loadImage, wait, readFileAsDataURL, fitCanvas } from './utils.js';
 import { t, getLang } from './i18n.js';
 import { initLabs, takeArrival, fetchArrivalImage, makeShareDataUrl, labLabel, clearArrivalUrl } from './labs.js';
+import { DET_MODELS, DEFAULT_MODEL_ID, getModel } from './models.js';
 
 /* --------------------------------------------------------------------------
  * 常量
  * -------------------------------------------------------------------------- */
-const MODEL_URL = 'model/yolov8n.onnx';
-const INPUT = 640;
 const NUM_CLASSES = 80;
-const NUM_ANCHORS = 8400; // 80×80 + 40×40 + 20×20
+const NUM_ANCHORS = 8400; // YOLOv8n: 80×80 + 40×40 + 20×20
 const HEADS = [
   { n: 80, stride: 8, offset: 0 },
   { n: 40, stride: 16, offset: 6400 },
@@ -21,6 +20,15 @@ const DEFAULT_IOU = 0.45;
 const MAX_KEEP = 100; // NMS 开启时最多保留的框数
 const MAX_DRAW = 120; // NMS 关闭时最多展示的候选框数
 const MAX_ROWS = 60; // 列表最多渲染的行数
+
+// ImageNet 归一化（TorchVision 检测模型的标注预处理）
+const IMAGENET_MEAN = [0.485, 0.456, 0.406];
+const IMAGENET_STD = [0.229, 0.224, 0.225];
+
+// 两阶段模型的固定超参（与 TorchVision Faster R-CNN 默认值一致）
+const RPN_PRE_NMS = 2000; // objectness > 0.01 的候选里取前 2000
+const RPN_POSITIVE_THR = 0.01;
+const RPN_NMS_IOU = 0.7;
 
 const SAMPLES = [
   { id: 'street', file: 'samples/street.jpg', nameKey: 'dyn.sampleStreet' },
@@ -37,12 +45,16 @@ const SAMPLES = [
  * 状态
  * -------------------------------------------------------------------------- */
 const state = {
-  session: null,
-  inputName: 'images',
-  outputName: 'output0',
+  modelId: DEFAULT_MODEL_ID,
+  model: getModel(DEFAULT_MODEL_ID),
+  rt: null, // 当前模型的运行时：{ kind, session(s), 输入输出名 }
+  models: new Map(), // 已加载过的模型运行时（切回来不用重新下载）
   ready: false,
+  switching: false,
+  pendingModel: null,
   busy: false,
   pendingInfer: false,
+  imageSeq: 0, // 图片 / 模型切换时自增，用来丢弃过期的推理结果
 
   image: null,
   tagKind: 'sample',
@@ -57,11 +69,16 @@ const state = {
   workCtx: null,
   inputData: null,
 
-  // 每个候选框（8400 个）各取分数最高的那一类
+  // YOLOv8n：每个候选框（8400 个）各取分数最高的那一类
   ix: null,
+  // 当前模型最近一次前向的原始输出，用来在拖动阈值时只重算后处理
+  raw: null,
+  // 两阶段模型的中间统计（RPN 锚框数、RoI 区域数）
+  frcnn: { rpnAnchors: 0, roiCount: 0 },
 
   params: { conf: DEFAULT_CONF, iou: DEFAULT_IOU, nms: true },
 
+  stats: { rawKey: 'demo.statRaw', rawValue: NUM_ANCHORS, filterKey: 'demo.statFilter', keepKey: 'demo.statKeep' },
   filteredCount: 0,
   detections: [], // 最终展示的框（NMS 开启 = 保留框；关闭 = 过阈值的前 MAX_DRAW 个）
   selected: -1,
@@ -106,57 +123,120 @@ function showLive() {
   $('#resultLive').hidden = false;
 }
 
-/* --------------------------------------------------------------------------
- * 模型加载（onnxruntime-web / wasm 后端）
- * -------------------------------------------------------------------------- */
-async function loadModel() {
-  setModelBadge('loading');
-  try {
-    ort.env.logLevel = 'error';
-    ort.env.wasm.numThreads = 1; // 单线程：无需跨源隔离头（GitHub Pages 默认没有 COOP/COEP）
-    ort.env.wasm.proxy = false;
-    ort.env.wasm.wasmPaths = new URL('vendor/ort/', document.baseURI).href;
-
-    const res = await fetch(MODEL_URL);
-    if (!res.ok) throw new Error('model fetch failed: HTTP ' + res.status);
-    const buf = await res.arrayBuffer();
-    const session = await ort.InferenceSession.create(buf, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
-    state.session = session;
-    state.inputName = session.inputNames[0];
-    state.outputName = session.outputNames[0];
-    state.ready = true;
-    setModelBadge('ready');
-  } catch (err) {
-    console.error('[obj-det-lab] model load failed:', err);
-    state.ready = false;
-    setModelBadge('error');
-    showError(t('dyn.errModel'));
-    throw err;
-  }
+function showLoading() {
+  $('#resultError').hidden = true;
+  $('#resultLive').hidden = true;
+  $('#resultLoading').hidden = false;
 }
 
 /* --------------------------------------------------------------------------
- * 预处理：letterbox → 640×640 → NCHW Float32
+ * 模型加载（onnxruntime-web / wasm 后端）
  * -------------------------------------------------------------------------- */
-function prepareInput() {
+let ortConfigured = false;
+function configureOrt() {
+  if (ortConfigured) return;
+  ortConfigured = true;
+  ort.env.logLevel = 'error';
+  ort.env.wasm.numThreads = 1; // 单线程：无需跨源隔离头（GitHub Pages 默认没有 COOP/COEP）
+  ort.env.wasm.proxy = false;
+  ort.env.wasm.wasmPaths = new URL('vendor/ort/', document.baseURI).href;
+}
+
+async function fetchSession(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`model fetch failed: ${url} HTTP ${res.status}`);
+  const buf = await res.arrayBuffer();
+  return ort.InferenceSession.create(buf, {
+    executionProviders: ['wasm'],
+    graphOptimizationLevel: 'all',
+  });
+}
+
+async function loadRuntime(model) {
+  configureOrt();
+  if (model.kind === 'frcnn') {
+    // 两阶段模型拆成 RPN 与 RoI 头两个文件：先跑 RPN 提候选，再按候选数动态喂给 RoI 头
+    const [rpn, roi] = await Promise.all([fetchSession(model.rpn), fetchSession(model.roi)]);
+    const featNames = roi.inputNames.filter((n) => n.startsWith('feat'));
+    return {
+      kind: 'frcnn',
+      rpn,
+      roi,
+      rpnInput: rpn.inputNames[0],
+      featNames,
+      roiBoxesName: 'boxes_out',
+      roiScoresName: 'scores_out',
+      input: model.input,
+    };
+  }
+  const session = await fetchSession(model.files[0]);
+  if (model.kind === 'ssd') {
+    return {
+      kind: 'ssd',
+      session,
+      inputName: session.inputNames[0],
+      boxesName: 'boxes',
+      scoresName: 'scores',
+      input: model.input,
+    };
+  }
+  return {
+    kind: 'yolo',
+    session,
+    inputName: session.inputNames[0],
+    outputName: session.outputNames[0],
+    input: model.input,
+  };
+}
+
+async function ensureModel(id) {
+  if (state.models.has(id)) return state.models.get(id);
+  const model = getModel(id);
+  const rt = await loadRuntime(model);
+  state.models.set(id, rt);
+  return rt;
+}
+
+/* --------------------------------------------------------------------------
+ * 工作画布：尺寸随模型输入而变（640 / 448 / 320）
+ * -------------------------------------------------------------------------- */
+function setupWorkBuffers(model) {
+  const S = model.input;
+  if (state.work.width !== S || state.work.height !== S) {
+    state.work.width = S;
+    state.work.height = S;
+  }
+  state.workCtx = state.work.getContext('2d', { willReadFrequently: true });
+  state.inputData = new Float32Array(3 * S * S);
+  const lb = $('#letterboxCanvas');
+  if (lb && (lb.width !== S || lb.height !== S)) {
+    lb.width = S;
+    lb.height = S;
+  }
+  state.letterbox = { scale: 1, padX: 0, padY: 0, drawW: S, drawH: S };
+}
+
+/* --------------------------------------------------------------------------
+ * 预处理：letterbox → S×S → NCHW Float32
+ * 不同模型的差别只有三处：输入边长 S、补边颜色、归一化方式
+ * -------------------------------------------------------------------------- */
+function prepareInput(model) {
+  const S = model.input;
   const img = state.image;
   const w = img.naturalWidth || img.width;
   const h = img.naturalHeight || img.height;
-  const scale = Math.min(INPUT / w, INPUT / h);
+  const scale = Math.min(S / w, S / h);
   const drawW = Math.max(1, Math.round(w * scale));
   const drawH = Math.max(1, Math.round(h * scale));
-  const padX = Math.floor((INPUT - drawW) / 2);
-  const padY = Math.floor((INPUT - drawH) / 2);
+  const padX = Math.floor((S - drawW) / 2);
+  const padY = Math.floor((S - drawH) / 2);
 
   const ctx = state.workCtx;
   ctx.filter = 'none';
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.fillStyle = '#727272'; // YOLO 官方 letterbox 的补边灰 (114,114,114)
-  ctx.fillRect(0, 0, INPUT, INPUT);
+  ctx.fillStyle = `rgb(${model.pad[0]}, ${model.pad[1]}, ${model.pad[2]})`;
+  ctx.fillRect(0, 0, S, S);
 
   if (state.variant === 'blur') ctx.filter = 'blur(5px)';
   if (state.variant !== 'pixel') {
@@ -188,20 +268,30 @@ function prepareInput() {
     ctx.putImageData(region, padX, padY);
   }
 
-  // 读出像素 → NCHW，归一化到 [0, 1]
-  const rgba = ctx.getImageData(0, 0, INPUT, INPUT).data;
+  // 读出像素 → NCHW
+  const rgba = ctx.getImageData(0, 0, S, S).data;
   const out = state.inputData;
-  const plane = INPUT * INPUT;
-  for (let i = 0, n = plane, p = 0; i < n; i++, p += 4) {
-    out[i] = rgba[p] / 255;
-    out[n + i] = rgba[p + 1] / 255;
-    out[2 * n + i] = rgba[p + 2] / 255;
+  const plane = S * S;
+  if (model.norm === 'imagenet') {
+    const [mr, mg, mb] = IMAGENET_MEAN;
+    const [sr, sg, sb] = IMAGENET_STD;
+    for (let i = 0, p = 0; i < plane; i++, p += 4) {
+      out[i] = (rgba[p] / 255 - mr) / sr;
+      out[plane + i] = (rgba[p + 1] / 255 - mg) / sg;
+      out[2 * plane + i] = (rgba[p + 2] / 255 - mb) / sb;
+    }
+  } else {
+    for (let i = 0, p = 0; i < plane; i++, p += 4) {
+      out[i] = rgba[p] / 255;
+      out[plane + i] = rgba[p + 1] / 255;
+      out[2 * plane + i] = rgba[p + 2] / 255;
+    }
   }
   return { scale, padX, padY, drawW, drawH };
 }
 
 /* --------------------------------------------------------------------------
- * 解码：输出 [1, 84, 8400] → 每个候选框的 (cx, cy, w, h, 最高类别, 分数)
+ * YOLOv8n 解码：输出 [1, 84, 8400] → 每个候选框的 (cx, cy, w, h, 最高类别, 分数)
  * -------------------------------------------------------------------------- */
 function decodeOutput(data, dims) {
   const channelFirst = dims.length === 3 && dims[1] === 4 + NUM_CLASSES;
@@ -230,10 +320,99 @@ function decodeOutput(data, dims) {
     ix.cls[i] = bestCls;
   }
   for (let i = count; i < NUM_ANCHORS; i++) ix.score[i] = 0;
+  state.raw = { kind: 'yolo' };
 }
 
 /* --------------------------------------------------------------------------
- * 锚点索引 → 所属网格（80/40/20）与行列
+ * SSDLite 解码：boxes [N, 4]（320 输入坐标）+ scores [N, 80]（已过 softmax，去掉了背景类）
+ * -------------------------------------------------------------------------- */
+function decodeSsd(result, rt) {
+  const boxes = result[rt.boxesName];
+  const scores = result[rt.scoresName];
+  const n = boxes.dims[0];
+  const c = scores.dims[1];
+  state.raw = { kind: 'ssd', boxes: boxes.data, scores: scores.data, n, c };
+}
+
+/* --------------------------------------------------------------------------
+ * Faster R-CNN 两阶段推理：
+ *   1) RPN 一次前向 → 每个锚框的 objectness 与 proposal 坐标
+ *   2) JS 里按 objectness 取前 2000 → 类无关 NMS(0.7) → 留 200 个 RoI
+ *   3) RoI 头对 200 个区域做 RoIAlign → 80 类分类 + 边框回归
+ * -------------------------------------------------------------------------- */
+function iouXYXY(a, b) {
+  const xx1 = Math.max(a[0], b[0]);
+  const yy1 = Math.max(a[1], b[1]);
+  const xx2 = Math.min(a[2], b[2]);
+  const yy2 = Math.min(a[3], b[3]);
+  const w = Math.max(0, xx2 - xx1);
+  const h = Math.max(0, yy2 - yy1);
+  const inter = w * h;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+  const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const union = areaA + areaB - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+async function runFrcnn(rt, model, tensor) {
+  const ro = await rt.rpn.run({ [rt.rpnInput]: tensor });
+  const proposals = ro.proposals;
+  const objectness = ro.objectness;
+  const props = proposals.data;
+  const obj = objectness.data;
+  const N = obj.length;
+  state.frcnn.rpnAnchors = N;
+
+  // 1) objectness 过阈值 → 取前 2000
+  const cand = [];
+  for (let i = 0; i < N; i++) if (obj[i] > RPN_POSITIVE_THR) cand.push(i);
+  cand.sort((a, b) => obj[b] - obj[a]);
+  if (cand.length > RPN_PRE_NMS) cand.length = RPN_PRE_NMS;
+
+  // 2) 类无关 NMS（所有类别共用一套候选框，IoU 0.7）→ 留 postNms 个
+  const kept = [];
+  for (const i of cand) {
+    const b = [props[i * 4], props[i * 4 + 1], props[i * 4 + 2], props[i * 4 + 3]];
+    let dup = false;
+    for (const k of kept) {
+      if (iouXYXY(b, k.b) > RPN_NMS_IOU) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) {
+      kept.push({ b });
+      if (kept.length >= model.postNms) break;
+    }
+  }
+  state.frcnn.roiCount = kept.length;
+
+  if (!kept.length) {
+    state.raw = { kind: 'frcnn', boxes: new Float32Array(0), scores: new Float32Array(0), b: 0, c: NUM_CLASSES };
+    return;
+  }
+
+  // 3) RoI 头：喂入 FPN 特征 + 候选区域
+  const B = kept.length;
+  const boxesIn = new Float32Array(B * 4);
+  kept.forEach((k, j) => boxesIn.set(k.b, j * 4));
+  const feeds = { boxes: new ort.Tensor('float32', boxesIn, [B, 4]) };
+  for (const name of rt.featNames) feeds[name] = ro[name];
+  const bo = await rt.roi.run(feeds);
+  const boxesOut = bo[rt.roiBoxesName]; // [B, 80, 4] 每个区域 × 每个类别的回归框（输入坐标）
+  const scoresOut = bo[rt.roiScoresName]; // [B, 80] 每个区域 × 每个类别的 softmax 概率
+  state.raw = {
+    kind: 'frcnn',
+    boxes: boxesOut.data,
+    scores: scoresOut.data,
+    b: boxesOut.dims[0],
+    c: boxesOut.dims[1],
+  };
+}
+
+/* --------------------------------------------------------------------------
+ * 锚点索引 → 所属网格（80/40/20）与行列（仅 YOLOv8n 使用）
  * -------------------------------------------------------------------------- */
 export function anchorToCell(anchor) {
   for (const head of HEADS) {
@@ -247,6 +426,7 @@ export function anchorToCell(anchor) {
 
 /* --------------------------------------------------------------------------
  * 过滤 + NMS（同类之间比较 IoU）
+ * 三个模型共用同一套「后处理」：先按置信度过阈值，再按类别做 NMS
  * -------------------------------------------------------------------------- */
 function iouXYWH(a, b) {
   const ax1 = a.cx - a.w / 2;
@@ -267,23 +447,64 @@ function iouXYWH(a, b) {
   return union > 0 ? inter / union : 0;
 }
 
-function computeDetections() {
-  const { conf, iou, nms } = state.params;
+function filterYolo(conf) {
   const ix = state.ix;
   const filtered = [];
   for (let i = 0; i < NUM_ANCHORS; i++) {
     if (ix.score[i] >= conf) {
-      filtered.push({
-        anchor: i,
-        cls: ix.cls[i],
-        score: ix.score[i],
-        cx: ix.cx[i],
-        cy: ix.cy[i],
-        w: ix.w[i],
-        h: ix.h[i],
-      });
+      filtered.push({ anchor: i, cls: ix.cls[i], score: ix.score[i], cx: ix.cx[i], cy: ix.cy[i], w: ix.w[i], h: ix.h[i] });
     }
   }
+  return filtered;
+}
+
+function filterSsd(conf) {
+  const { boxes, scores, n, c } = state.raw;
+  const filtered = [];
+  // 每个锚框有 80 个类别分数（softmax），逐类过阈值
+  for (let cls = 0; cls < c; cls++) {
+    for (let i = 0; i < n; i++) {
+      const s = scores[i * c + cls];
+      if (s >= conf) {
+        const x1 = boxes[i * 4];
+        const y1 = boxes[i * 4 + 1];
+        const x2 = boxes[i * 4 + 2];
+        const y2 = boxes[i * 4 + 3];
+        filtered.push({ anchor: i, cls, score: s, cx: (x1 + x2) / 2, cy: (y1 + y2) / 2, w: x2 - x1, h: y2 - y1 });
+      }
+    }
+  }
+  return filtered;
+}
+
+function filterFrcnn(conf) {
+  const { boxes, scores, b, c } = state.raw;
+  const filtered = [];
+  // 每个 RoI × 每个类别 一个分数与一个回归框
+  for (let j = 0; j < b; j++) {
+    for (let cls = 0; cls < c; cls++) {
+      const s = scores[j * c + cls];
+      if (s >= conf) {
+        const o = (j * c + cls) * 4;
+        const x1 = boxes[o];
+        const y1 = boxes[o + 1];
+        const x2 = boxes[o + 2];
+        const y2 = boxes[o + 3];
+        filtered.push({ roi: j, cls, score: s, cx: (x1 + x2) / 2, cy: (y1 + y2) / 2, w: x2 - x1, h: y2 - y1 });
+      }
+    }
+  }
+  return filtered;
+}
+
+function computeDetections() {
+  const { conf, iou, nms } = state.params;
+  const model = state.model;
+  if (!state.raw) return;
+  let filtered;
+  if (model.kind === 'yolo') filtered = filterYolo(conf);
+  else if (model.kind === 'ssd') filtered = filterSsd(conf);
+  else filtered = filterFrcnn(conf);
   filtered.sort((a, b) => b.score - a.score);
 
   let kept;
@@ -310,6 +531,18 @@ function computeDetections() {
   } else {
     kept = filtered.slice(0, MAX_DRAW);
   }
+
+  // 统计栏的标签与原始候选数随模型变化
+  const sk = model.statKeys;
+  let rawValue = NUM_ANCHORS;
+  if (model.kind === 'ssd') rawValue = state.raw.n;
+  else if (model.kind === 'frcnn') rawValue = state.frcnn.rpnAnchors;
+  state.stats = {
+    rawKey: sk.raw,
+    rawValue,
+    filterKey: sk.filter,
+    keepKey: nms ? sk.keep : sk.keepOff,
+  };
 
   state.filteredCount = filtered.length;
   state.detections = kept;
@@ -368,8 +601,8 @@ function renderStage() {
   const { nms } = state.params;
   const sel = state.selected;
 
-  // 1) 若选中了某个检测：先画它的来源网格
-  if (sel >= 0 && dets[sel]) {
+  // 1) 选中了某个检测：先画它的来源网格（仅 YOLOv8n 的候选框绑定在网格上）
+  if (sel >= 0 && dets[sel] && state.model.kind === 'yolo' && dets[sel].anchor != null) {
     const cell = anchorToCell(dets[sel].anchor);
     if (cell) {
       const lb = state.letterbox;
@@ -445,8 +678,13 @@ function renderStage() {
 function renderLetterbox() {
   const canvas = $('#letterboxCanvas');
   if (!canvas || !state.work) return;
+  const S = state.model.input;
+  if (canvas.width !== S || canvas.height !== S) {
+    canvas.width = S;
+    canvas.height = S;
+  }
   const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, INPUT, INPUT);
+  ctx.clearRect(0, 0, S, S);
   ctx.drawImage(state.work, 0, 0);
 }
 
@@ -474,19 +712,26 @@ function inputMetaText() {
 function selInfoHTML(i) {
   const det = state.detections[i];
   if (!det) return '';
-  const cell = anchorToCell(det.anchor);
   const [x1, y1, x2, y2] = displayBox(det);
   const color = classColor(det.cls);
   const zh = COCO_CLASSES[det.cls][1];
   const en = COCO_CLASSES[det.cls][0];
-  const gridText = cell
-    ? t('dyn.selGrid', { n: cell.n, row: cell.row, col: cell.col })
-    : '';
+  const kind = state.model.kind;
+  let sourceText;
+  if (kind === 'yolo') {
+    const cell = anchorToCell(det.anchor);
+    const gridText = cell ? t('dyn.selGrid', { n: cell.n, row: cell.row, col: cell.col }) : '';
+    sourceText = `${t('dyn.selAnchor', { n: det.anchor })} · ${gridText}`;
+  } else if (kind === 'ssd') {
+    sourceText = t('dyn.selSsd', { n: det.anchor });
+  } else {
+    sourceText = t('dyn.selRoi', { n: det.roi + 1 });
+  }
   return `
     <span class="sel-dot" style="background:${color}"></span>
     <div class="sel-text">
       <b>${zh} <small>${en}</small></b>
-      <span>${t('dyn.selAnchor', { n: det.anchor })} · ${gridText}</span>
+      <span>${sourceText}</span>
       <span>${t('dyn.selBox', { x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x2), y2: Math.round(y2) })} · ${formatPct(det.score, 0)}</span>
     </div>`;
 }
@@ -536,11 +781,13 @@ function renderList() {
 function renderStats() {
   const { nms, conf, iou } = state.params;
   const nf = (n) => n.toLocaleString('en-US');
-  $('#statRaw').textContent = nf(NUM_ANCHORS);
+  const st = state.stats;
+  $('#statRaw').textContent = nf(st.rawValue);
   $('#statFiltered').textContent = nf(state.filteredCount);
   $('#statKept').textContent = nf(state.detections.length);
-  $('#statFilterLabel').textContent = t('demo.statFilter');
-  $('#statKeepLabel').textContent = t(nms ? 'demo.statKeep' : 'demo.statKeepOff');
+  $('#statRawLabel').textContent = t(st.rawKey);
+  $('#statFilterLabel').textContent = t(st.filterKey);
+  $('#statKeepLabel').textContent = t(st.keepKey);
   $('#confValue').textContent = conf.toFixed(2);
   $('#iouValue').textContent = iou.toFixed(2);
   const total = state.timing.infer + state.timing.pre;
@@ -555,6 +802,155 @@ function refreshAll() {
   if (tag) tag.textContent = stageTagText();
   const meta = $('#inputMeta');
   if (meta && state.image) meta.textContent = inputMetaText();
+}
+
+/* --------------------------------------------------------------------------
+ * 模型选择器界面
+ * -------------------------------------------------------------------------- */
+function updateLoadingTexts() {
+  const title = $('#loadingTitleText');
+  const sub = $('#loadingSubText');
+  if (title) title.textContent = t('dyn.loadingModel', { name: state.model.name });
+  if (sub) sub.textContent = t('dyn.loadingModelSub', { size: state.model.size });
+}
+
+function updateModelUI() {
+  const m = state.model;
+  $$('#modelChips .model-chip').forEach((b) => {
+    const on = b.dataset.model === m.id;
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+  });
+  const tag = $('#modelTag');
+  if (tag) tag.textContent = t(m.tagKey);
+  const desc = $('#modelDesc');
+  if (desc) desc.textContent = t(m.descKey);
+  const specs = $('#modelSpecs');
+  if (specs) {
+    specs.textContent = [
+      `${t('model.specParams')} ${m.params}`,
+      `${t('model.specInput')} ${m.input}×${m.input}`,
+      `${t('model.specMap')} ${m.map}`,
+      `${t('model.specSize')} ${m.size}`,
+    ].join(' · ');
+  }
+  const seenNote = $('#seenNote');
+  if (seenNote) seenNote.textContent = t(m.seenNoteKey);
+  const lbSize = $('#letterboxSize');
+  if (lbSize) lbSize.textContent = `${m.input} × ${m.input}`;
+  // 「刚才发生了什么」四步流程随模型变化
+  const pipeKeys = PIPELINES[m.pipelineKey] || PIPELINES.yolo;
+  const items = $$('#pipeline > li');
+  pipeKeys.forEach((key, i) => {
+    const li = items[Math.floor(i / 2)];
+    const el = li ? li.querySelector(i % 2 === 0 ? 'b' : 'p') : null;
+    if (el) el.textContent = t(key);
+  });
+  updateLoadingTexts();
+}
+
+// 每个模型对应的四步流程（标题、正文交替）
+const PIPELINES = {
+  yolo: [
+    'demo.step1Title',
+    'demo.step1Text',
+    'demo.step2Title',
+    'demo.step2Text',
+    'demo.step3Title',
+    'demo.step3Text',
+    'demo.step4Title',
+    'demo.step4Text',
+  ],
+  ssd: [
+    'model.pipeSsd1T',
+    'model.pipeSsd1X',
+    'model.pipeSsd2T',
+    'model.pipeSsd2X',
+    'model.pipeSsd3T',
+    'model.pipeSsd3X',
+    'model.pipeSsd4T',
+    'model.pipeSsd4X',
+  ],
+  frcnn: [
+    'model.pipeFrcnn1T',
+    'model.pipeFrcnn1X',
+    'model.pipeFrcnn2T',
+    'model.pipeFrcnn2X',
+    'model.pipeFrcnn3T',
+    'model.pipeFrcnn3X',
+    'model.pipeFrcnn4T',
+    'model.pipeFrcnn4X',
+  ],
+};
+
+function buildModelChips() {
+  const holder = $('#modelChips');
+  if (!holder) return;
+  holder.innerHTML = '';
+  DET_MODELS.forEach((m) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'model-chip';
+    btn.dataset.model = m.id;
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', 'false');
+    btn.innerHTML = '<b></b><small></small>';
+    btn.querySelector('b').textContent = m.name;
+    btn.querySelector('small').textContent = t(m.chipKey);
+    btn.addEventListener('click', () => selectModel(m.id));
+    holder.appendChild(btn);
+  });
+}
+
+async function selectModel(id) {
+  if (getModel(id).id !== id) return;
+  if (id === state.modelId && (state.ready || state.switching)) return;
+  if (state.switching || state.busy) {
+    state.pendingModel = id;
+    return;
+  }
+  state.switching = true;
+  try {
+    state.modelId = id;
+    state.model = getModel(id);
+    state.raw = null;
+    state.frcnn = { rpnAnchors: 0, roiCount: 0 };
+    state.detections = [];
+    state.filteredCount = 0;
+    state.selected = -1;
+    state.timing = { pre: 0, infer: 0 };
+    state.imageSeq += 1;
+    state.ready = false;
+    setupWorkBuffers(state.model);
+    updateModelUI();
+    renderLetterboxReset();
+    showLoading();
+    setModelBadge('loading');
+    const rt = await ensureModel(id);
+    // 加载期间可能又选了别的模型：以最新的为准
+    if (state.modelId !== id) return;
+    state.rt = rt;
+    state.ready = true;
+    setModelBadge('ready');
+    if (state.image) {
+      await runInference();
+    } else {
+      refreshAll();
+    }
+  } catch (err) {
+    console.error('[obj-det-lab] model load failed:', err);
+    state.ready = false;
+    setModelBadge('error');
+    showError(t('dyn.errModel'));
+  } finally {
+    state.switching = false;
+    if (state.pendingModel) {
+      const next = state.pendingModel;
+      state.pendingModel = null;
+      if (next !== state.modelId) selectModel(next);
+    }
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -573,14 +969,27 @@ async function runInference() {
   await wait(30);
 
   try {
+    const model = state.model;
+    const rt = state.rt;
+    if (!rt) throw new Error('runtime not ready');
+    const seq = state.imageSeq;
     const t0 = performance.now();
-    state.letterbox = prepareInput();
+    state.letterbox = prepareInput(model);
     const t1 = performance.now();
-    const tensor = new ort.Tensor('float32', state.inputData, [1, 3, INPUT, INPUT]);
-    const results = await state.session.run({ [state.inputName]: tensor });
+    const S = model.input;
+    const tensor = new ort.Tensor('float32', state.inputData, [1, 3, S, S]);
+    if (model.kind === 'yolo') {
+      const results = await rt.session.run({ [rt.inputName]: tensor });
+      const output = results[rt.outputName];
+      decodeOutput(output.data, output.dims);
+    } else if (model.kind === 'ssd') {
+      const results = await rt.session.run({ [rt.inputName]: tensor });
+      decodeSsd(results, rt);
+    } else {
+      await runFrcnn(rt, model, tensor);
+    }
     const t2 = performance.now();
-    const output = results[state.outputName];
-    decodeOutput(output.data, output.dims);
+    if (seq !== state.imageSeq) return; // 推理期间换了图片或模型：丢弃这次结果
     state.timing = { pre: t1 - t0, infer: t2 - t1 };
     computeDetections();
     showLive();
@@ -593,13 +1002,19 @@ async function runInference() {
   } finally {
     state.busy = false;
     document.body.classList.remove('is-inferring');
-    if (!$("#resultError").hidden) {
+    if (!$('#resultError').hidden) {
       /* 保留错误提示，不改回 ready 文案 */
     } else {
       setModelBadge('ready');
       renderStats();
     }
-    if (state.pendingInfer) runInference();
+    if (state.pendingModel) {
+      const next = state.pendingModel;
+      state.pendingModel = null;
+      if (next !== state.modelId) selectModel(next);
+    } else if (state.pendingInfer) {
+      runInference();
+    }
   }
 }
 
@@ -618,6 +1033,7 @@ function notifySubscribers() {
 
 function applyImage(img, meta) {
   state.image = img;
+  state.imageSeq += 1;
   state.tagKind = meta.kind;
   if (meta.sample) state.tagSample = meta.sample;
   state.bridgeFrom = meta.from || null;
@@ -627,6 +1043,7 @@ function applyImage(img, meta) {
   state.detections = [];
   state.filteredCount = 0;
   state.timing = { pre: 0, infer: 0 };
+  state.raw = null;
 
   // 高亮当前示例缩略图
   $$('#sampleStrip .sample-thumb').forEach((b) => {
@@ -672,9 +1089,14 @@ async function loadSample(sample) {
 function renderLetterboxReset() {
   const canvas = $('#letterboxCanvas');
   if (!canvas) return;
+  const S = state.model.input;
+  if (canvas.width !== S || canvas.height !== S) {
+    canvas.width = S;
+    canvas.height = S;
+  }
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#16201e';
-  ctx.fillRect(0, 0, INPUT, INPUT);
+  ctx.fillRect(0, 0, S, S);
 }
 
 async function handleFile(file) {
@@ -727,10 +1149,6 @@ export function initDetector() {
 
   // 工作画布与缓冲
   state.work = document.createElement('canvas');
-  state.work.width = INPUT;
-  state.work.height = INPUT;
-  state.workCtx = state.work.getContext('2d', { willReadFrequently: true });
-  state.inputData = new Float32Array(3 * INPUT * INPUT);
   state.ix = {
     cx: new Float32Array(NUM_ANCHORS),
     cy: new Float32Array(NUM_ANCHORS),
@@ -739,6 +1157,25 @@ export function initDetector() {
     score: new Float32Array(NUM_ANCHORS),
     cls: new Uint8Array(NUM_ANCHORS),
   };
+  setupWorkBuffers(state.model);
+
+  /* ---------- 模型选择器 ---------- */
+  buildModelChips();
+  updateModelUI();
+  const chips = $('#modelChips');
+  chips?.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const current = document.activeElement?.closest?.('.model-chip');
+    if (!current) return;
+    e.preventDefault();
+    const idx = DET_MODELS.findIndex((x) => x.id === current.dataset.model);
+    const next = DET_MODELS[(idx + (e.key === 'ArrowRight' ? 1 : DET_MODELS.length - 1)) % DET_MODELS.length];
+    const nextBtn = chips.querySelector(`[data-model="${next.id}"]`);
+    if (nextBtn) {
+      nextBtn.focus();
+      selectModel(next.id);
+    }
+  });
 
   /* ---------- 文件选择与拖拽 ---------- */
   const fileInput = $('#fileInput');
@@ -802,7 +1239,7 @@ export function initDetector() {
     state.params.conf = clamp(parseFloat(confSlider.value) || DEFAULT_CONF, 0.05, 0.95);
     state.params.iou = clamp(parseFloat(iouSlider.value) || DEFAULT_IOU, 0.1, 0.9);
     state.params.nms = nmsToggle.checked;
-    if (state.image) {
+    if (state.image && state.raw) {
       computeDetections();
       refreshAll();
     } else {
@@ -882,10 +1319,13 @@ export function initDetector() {
     $('#resultLoading').hidden = false;
     $('#resultLive').hidden = true;
     try {
-      if (!state.ready) await loadModel();
+      if (!state.ready) {
+        state.rt = await ensureModel(state.modelId);
+        state.ready = true;
+      }
       await runInference();
     } catch {
-      /* 已在 loadModel 中展示错误 */
+      /* 已在加载流程中展示错误 */
     }
   });
 
@@ -901,6 +1341,8 @@ export function initDetector() {
   window.addEventListener('obj-det-lab:lang', () => {
     setModelBadge(state.ready ? 'ready' : 'loading');
     if (labsCtl) labsCtl.refresh();
+    buildModelChips();
+    updateModelUI();
     SAMPLES.forEach((sample) => {
       const btn = strip.querySelector(`[data-sample="${sample.id}"] span`);
       if (btn) btn.textContent = t(sample.nameKey);
@@ -949,10 +1391,15 @@ export function initDetector() {
       }
     }
     try {
-      await loadModel();
+      state.rt = await ensureModel(state.modelId);
+      state.ready = true;
+      setModelBadge('ready');
       if (state.image) await runInference();
-    } catch {
-      /* 错误状态已展示 */
+    } catch (err) {
+      console.error('[obj-det-lab] model load failed:', err);
+      state.ready = false;
+      setModelBadge('error');
+      showError(t('dyn.errModel'));
     }
   })();
 

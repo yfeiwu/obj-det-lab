@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "识物实验室：面向初学者的目标检测互动演示网站（YOLOv8n + ONNX Runtime Web，纯浏览器本地推理）",
+  "description": "识物实验室：面向初学者的目标检测互动演示网站（YOLOv8n / SSDLite320 / Faster R-CNN + ONNX Runtime Web，纯浏览器本地推理）",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/copy-public.mjs",
